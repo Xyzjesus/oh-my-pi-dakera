@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { ASYNC_JOB_MANAGER_SHUTDOWN_REASON, AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async";
+import { DakeraSessionState, setDakeraSessionState } from "@oh-my-pi/pi-coding-agent/dakera/state";
 import { HindsightSessionState } from "@oh-my-pi/pi-coding-agent/hindsight/state";
 import { MnemopiSessionState, setMnemopiSessionState } from "@oh-my-pi/pi-coding-agent/mnemopi/state";
 import { logger } from "@oh-my-pi/pi-utils";
@@ -73,6 +74,16 @@ describe("AgentSession concurrent disposal", () => {
 		const mnemopi: MnemopiSessionState = Object.create(MnemopiSessionState.prototype);
 		vi.spyOn(mnemopi, "dispose").mockImplementation(writer("mnemopi"));
 		setMnemopiSessionState(session, mnemopi);
+		const dakera: DakeraSessionState = Object.create(DakeraSessionState.prototype);
+		vi.spyOn(dakera, "awaitPending").mockImplementation(writer("dakera"));
+		vi.spyOn(dakera, "buildClosingSummary").mockReturnValue("final summary");
+		vi.spyOn(dakera, "endSessionWithSummary").mockImplementation(async () => {
+			order.push("dakera:session-end");
+		});
+		vi.spyOn(dakera, "dispose").mockImplementation(() => {
+			order.push("dakera:dispose");
+		});
+		setDakeraSessionState(session, dakera);
 		vi.spyOn(session.sessionManager, "close").mockImplementation(async () => {
 			order.push("session:close");
 		});
@@ -84,11 +95,14 @@ describe("AgentSession concurrent disposal", () => {
 		gate.resolve();
 		await dispose;
 
-		expect(startedTogether).toEqual(["async:start", "hindsight:start", "mnemopi:start"]);
+		expect(startedTogether).toEqual(["async:start", "dakera:start", "hindsight:start", "mnemopi:start"]);
 		const closeAt = order.indexOf("session:close");
-		for (const end of ["async:end", "hindsight:end", "mnemopi:end"]) {
+		for (const end of ["async:end", "hindsight:end", "mnemopi:end", "dakera:end"]) {
 			expect(closeAt).toBeGreaterThan(order.indexOf(end));
 		}
+		expect(order).toContain("dakera:dispose");
+		// The session row closes only after the pending-write drain settled.
+		expect(order.indexOf("dakera:session-end")).toBeGreaterThan(order.indexOf("dakera:end"));
 	});
 
 	it("bounds post-prompt work that ignores abort", async () => {

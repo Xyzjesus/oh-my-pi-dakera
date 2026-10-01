@@ -2,15 +2,33 @@ import type { MemoryRetainDetails } from "./details/memory";
 import { type } from "@oh-my-pi/omptype";
 import type { AgentTool, AgentToolResult } from "@oh-my-pi/pi-agent-core";
 import { formatCount, prompt, withLoopPhase } from "@oh-my-pi/pi-utils";
+import { parseDakeraTriggerValue } from "../dakera/triggers";
 import retainDescription from "../prompts/tools/retain.md" with { type: "text" };
 import type { ToolSession } from ".";
 import { isGlobalMemoryScopeAvailable } from "../memory-backend/global-scope";
 import { cfgMemoryBackend } from "../memory-backend/settings";
-import { hasRecallBackend, rememberToolFact, requireHindsight, requireMnemopi } from "./memory-tool-support";
+import {
+	hasRecallBackend,
+	rememberToolFact,
+	requireDakera,
+	requireHindsight,
+	requireMnemopi,
+} from "./memory-tool-support";
 
 const retainItem = {
 	content: type("string").describe("information to remember"),
 	"context?": type("string").describe("source context"),
+	"memoryType?": type("'semantic' | 'episodic' | 'procedural' | 'working'").describe(
+		"memory kind; defaults to semantic",
+	),
+	"verified?": type("boolean").describe("the procedure was executed successfully (tests/commands passed)"),
+	"tags?": type("string")
+		.array()
+		.describe("extra row tags; `profile` marks standing facts/rules for the always-in profile section"),
+	"trigger?": type({
+		"keywords?": type("string").array(),
+		"paths?": type("string").array(),
+	}).describe("deterministic surfacing: keywords matched in the recall query, globs matched against touched paths"),
 };
 
 const memoryRetainSchemaBase = type({
@@ -59,6 +77,35 @@ export class MemoryRetainTool implements AgentTool<MemoryRetainSchema, MemoryRet
 		const { items } = params;
 		const count = items.length;
 		const anyGlobal = items.some(item => item.scope === "global");
+		if (cfgMemoryBackend.get(this.session.settings) === "dakera") {
+			const state = requireDakera(this.session);
+			// A trigger that parses to nothing (empty arrays, junk entries) would
+			// store an inert row; strict tool — fail loud before any write.
+			for (const item of items) {
+				if (item.trigger !== undefined && parseDakeraTriggerValue(item.trigger) === undefined) {
+					throw new Error("retain: invalid trigger — provide non-empty keywords or paths");
+				}
+			}
+
+			// Dakera has no local queue: the batch is stored before the call returns,
+			// so the model is told the truth about what already happened.
+			const stored = await state.retainItems(
+				items.map(item => ({
+					content: item.content,
+					context: item.context,
+					memoryType: item.memoryType,
+					verified: item.verified,
+					tags: item.tags?.map(tag => tag.trim()).filter(Boolean),
+					// Normalized through the same parser that validated it: junk
+					// array entries are dropped before the value is stored.
+					trigger: item.trigger !== undefined ? parseDakeraTriggerValue(item.trigger) : undefined,
+				})),
+			);
+			return {
+				content: [{ type: "text", text: `${formatCount("memory", stored)} stored.` }],
+				details: { count: stored },
+			};
+		}
 		if (cfgMemoryBackend.get(this.session.settings) === "mnemopi") {
 			const state = requireMnemopi(this.session);
 			return withLoopPhase("mnemopi.retain", () => {
