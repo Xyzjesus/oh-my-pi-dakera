@@ -87,6 +87,7 @@ import type { PromptCacheStatus } from "../modes/view-model/status-line/host";
 import type { ModelRegistry } from "../config/model-registry";
 import { CHAT_MODEL_ROLE_IDS } from "../config/model-roles";
 import type { Settings } from "../config/settings";
+import { cfgDakeraProtectMemory } from "../dakera/settings";
 import type { ExtensionRunner, SessionBeforeCompactResult } from "../extensibility/extensions";
 import type { CompactOptions, ContextUsage } from "../extensibility/extensions/types";
 import type { GoalModeState } from "../goals/state";
@@ -1040,6 +1041,24 @@ export class SessionMaintenance {
 	}
 
 	/**
+	 * Append memory-result protection to a prune/shake config: `recall`,
+	 * `retain`, `learn`, `reflect` and `memory_edit` results are delivered
+	 * context — the durable facts the session was built on — not ephemeral tool
+	 * noise, so blanking them saves tokens but loses the memory itself
+	 * (Anthropic context-editing analog: the "clear at least" gate in
+	 * pruning.ts is the savings half, this is the protection half).
+	 * `save_document` deliberately stays prunable — it is a write op, not
+	 * delivered context.
+	 */
+	#withMemoryProtection<T extends { protectedTools: ProtectedToolMatcher[] }>(config: T): T {
+		if (!cfgDakeraProtectMemory.get(this.#host.settings)) return config;
+		return {
+			...config,
+			protectedTools: [...config.protectedTools, "recall", "retain", "learn", "reflect", "memory_edit"],
+		};
+	}
+
+	/**
 	 * Per-turn stale-result pass: prune older `read` results that a newer read
 	 * of the same file has made stale, plus results their tool flagged
 	 * contextually useless. Cache-aware (only fires when the suffix after a
@@ -1061,20 +1080,22 @@ export class SessionMaintenance {
 		const plan = planSupersededToolResults(
 			branchEntries,
 			this.#tokenizer,
-			this.#withPlanProtection({
-				supersedeKey: supersedeReads ? readToolSupersedeKey : undefined,
-				supersedeComplete: isCompleteReadResult,
-				pruneUseless: dropUseless,
-				protectedTools: [...DEFAULT_PRUNE_CONFIG.protectedTools],
-				// Never re-write summarized-away entries; only flush the whole sent
-				// region once the cache is genuinely cold (idle exceeds the 1h TTL).
-				keepBoundaryId,
-				idleFlushMs: PRUNE_IDLE_FLUSH_MS,
-				// Prefix-bound thinking cannot survive rewrites inside a warm provider prefix.
-				suffixTokenLimit: model?.thinking?.prefixBinding === true ? 0 : undefined,
-				cacheLookbackPositions: model ? resolvePromptCacheLookback(model) : undefined,
-				convertToLlm: messages => convertToLlm(messages, model),
-			}),
+			this.#withPlanProtection(
+				this.#withMemoryProtection({
+					supersedeKey: supersedeReads ? readToolSupersedeKey : undefined,
+					supersedeComplete: isCompleteReadResult,
+					pruneUseless: dropUseless,
+					protectedTools: [...DEFAULT_PRUNE_CONFIG.protectedTools],
+					// Never re-write summarized-away entries; only flush the whole sent
+					// region once the cache is genuinely cold (idle exceeds the 1h TTL).
+					keepBoundaryId,
+					idleFlushMs: PRUNE_IDLE_FLUSH_MS,
+					// Prefix-bound thinking cannot survive rewrites inside a warm provider prefix.
+					suffixTokenLimit: model?.thinking?.prefixBinding === true ? 0 : undefined,
+					cacheLookbackPositions: model ? resolvePromptCacheLookback(model) : undefined,
+					convertToLlm: messages => convertToLlm(messages, model),
+				}),
+			),
 		);
 		if (plan.items.length === 0) {
 			return undefined;
@@ -1290,12 +1311,14 @@ export class SessionMaintenance {
 		}
 
 		const wire = this.#thinkingWire();
-		const config = this.#withPlanProtection<ShakeConfig>({
-			...(opts.config ?? AGGRESSIVE_SHAKE_CONFIG),
-			keepBoundaryId: this.#readBoundaryId(branchEntries),
-			// A natively replayed turn measures 0 and keeps its thinking, as `/shake thinking` keeps it.
-			thinkingSavings: message => this.#thinkingSavings(message, wire) ?? 0,
-		});
+		const config = this.#withPlanProtection<ShakeConfig>(
+			this.#withMemoryProtection({
+				...(opts.config ?? AGGRESSIVE_SHAKE_CONFIG),
+				keepBoundaryId: this.#readBoundaryId(branchEntries),
+				// A natively replayed turn measures 0 and keeps its thinking, as `/shake thinking` keeps it.
+				thinkingSavings: message => this.#thinkingSavings(message, wire) ?? 0,
+			}),
+		);
 
 		// Pre-check candidate eligibility before paying for Spotlight ranking or artifact allocation.
 		const probePlan = planProgressiveShake(branchEntries, this.#tokenizer, config, {

@@ -202,6 +202,7 @@ import {
 } from "../config/service-tier";
 import { combine, type SettingsScope } from "../config/registry";
 import { type Settings, withActiveSettings } from "../config/settings";
+import { getDakeraSessionState, setDakeraSessionState, type DakeraSessionState } from "../dakera/state";
 import { RawSseDebugBuffer } from "../debug/raw-sse-buffer";
 import { RequestMonitor } from "./request-trace";
 import { releaseAgentHandles } from "../eval/agent-bridge";
@@ -4473,6 +4474,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	getMnemopiSessionState(): MnemopiSessionState | undefined {
 		return getMnemopiSessionState(this);
+	}
+
+	getDakeraSessionState(): DakeraSessionState | undefined {
+		return getDakeraSessionState(this);
 	}
 
 	/** TTSR manager for time-traveling stream rules */
@@ -8949,6 +8954,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 		const hindsightState = this.getHindsightSessionState();
 		const mnemopiState = setMnemopiSessionState(this, undefined);
+		// Dakera holds the only copy of a retain, so an in-flight transcript write
+		// must settle before the exit path tears the socket down (print mode).
+		const dakeraState = setDakeraSessionState(this, undefined);
 		// Bound the wait for a just-fired sharpshooter extraction before dropping
 		// its subscriptions, so print-mode exits don't cut queued-delta writes.
 		const sharpshooterFlushed = flushSharpshooterExtraction(this, options.mnemopiConsolidateTimeoutMs);
@@ -8968,6 +8976,24 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.#disconnectOwnedMcp(),
 			advisorRecorderClosed,
 			hindsightState?.flushRetainQueue() ?? Promise.resolve(),
+			// Dakera: drain in-flight retains BEFORE closing the session row —
+			// a concurrent close could seal the row before the final write lands.
+			(async () => {
+				if (!dakeraState) return;
+				// The drain starts in this tick, together with the other independent
+				// writers. The final retain waits for it: an in-flight retain records
+				// its cursor only once it settles, so a retain read before that would
+				// resend the window it is still sending.
+				const drained = dakeraState.awaitPending();
+				await drained;
+				await dakeraState.retainRemainingTurns();
+				// Always end the row: an aborted or crashed session has no
+				// assistant summary, and skipping the end leaks the row open
+				// in the Dakera UI. endSessionWithSummary no-ops when nothing
+				// was ever registered server-side.
+				const summary = dakeraState.buildClosingSummary();
+				await dakeraState.endSessionWithSummary(summary ?? "omp: session ended");
+			})(),
 			this.#disposeMnemopi(mnemopiState, options.mnemopiConsolidateTimeoutMs),
 			sharpshooterFlushed,
 		]);
@@ -8990,6 +9016,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// to be open (hindsight-auto-retain.test.ts pins this).
 		this.setHindsightSessionState(undefined);
 		hindsightState?.dispose();
+		dakeraState?.dispose();
 
 		// A dispose triggered mid-turn (Ctrl-C / timeout / hard-killed subagent)
 		// only *signals* the agent loop via the earlier abort(); the loop and the
