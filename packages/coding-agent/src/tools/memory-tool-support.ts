@@ -1,16 +1,19 @@
 /** Backend plumbing shared by the long-term memory tools (retain, recall, reflect, memory_edit). */
 import { logger, toError } from "@oh-my-pi/pi-utils";
+import { isDakeraConfigured, loadDakeraConfig } from "../dakera/config";
+import type { DakeraSessionState } from "../dakera/state";
 import { isHindsightConfigured, loadHindsightConfig } from "../hindsight/config";
 import type { HindsightSessionState } from "../hindsight/state";
 import { cfgMemoryBackend } from "../memory-backend/settings";
 import type { MnemopiBankTarget, MnemopiSessionState } from "../mnemopi/state";
 import type { ToolSession } from "./registry";
 
-/** Whether the session's memory backend serves retain/recall/reflect: Mnemopi, or a configured Hindsight. */
+/** Whether the session's memory backend serves retain/recall/reflect: Mnemopi, or a configured Hindsight or Dakera. */
 export function hasRecallBackend(session: ToolSession): boolean {
 	const backend = cfgMemoryBackend.get(session.settings);
 	if (backend === "mnemopi") return true;
-	return backend === "hindsight" && isHindsightConfigured(loadHindsightConfig(session.settings));
+	if (backend === "hindsight") return isHindsightConfigured(loadHindsightConfig(session.settings));
+	return backend === "dakera" && isDakeraConfigured(loadDakeraConfig(session.settings));
 }
 
 /** The session's Mnemopi state, or the error a tool reports when it is missing. */
@@ -24,6 +27,13 @@ export function requireMnemopi(session: ToolSession): MnemopiSessionState {
 export function requireHindsight(session: ToolSession): HindsightSessionState {
 	const state = session.getHindsightSessionState?.();
 	if (!state) throw new Error("Hindsight backend is not initialised for this session.");
+	return state;
+}
+
+/** The session's Dakera state, or the error a tool reports when it is missing. */
+export function requireDakera(session: ToolSession): DakeraSessionState {
+	const state = session.getDakeraSessionState?.();
+	if (!state) throw new Error("Dakera backend is not initialised for this session.");
 	return state;
 }
 

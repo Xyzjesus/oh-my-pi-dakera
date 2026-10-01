@@ -36,6 +36,22 @@ describe("recall query", () => {
 		);
 	});
 
+	// Echo-guard contract: whatever a memory channel injected must never become
+	// recall-query text, or retrieval self-reinforces on its own output.
+	it("keeps every injected memory payload out of the composed query", () => {
+		const injected: HindsightMessage[] = [
+			user("before"),
+			assistant(
+				"<memories>\n- sticky block fact\n</memories>\n<memory_delta>\n- delta fact\n</memory_delta>\nvisible",
+			),
+			user("Latest"),
+		];
+		const out = composeRecallQuery("Latest", injected, 5);
+		expect(out).not.toContain("sticky block fact");
+		expect(out).not.toContain("delta fact");
+		expect(out).toContain("visible");
+	});
+
 	it("composeRecallQuery drops punctuation-only assistant turns but keeps symbol-only user turns (#1806)", () => {
 		const out = composeRecallQuery(
 			"What did I approve?",
@@ -94,6 +110,18 @@ describe("retention content", () => {
 		);
 		expect(stripped.split(/\s+/).filter(Boolean)).toEqual(["hello", "middle", "end"]);
 		expect(stripMemoryTags("<memories>a</memories><memories>b</memories>tail")).toBe("tail");
+	});
+
+	// The per-turn delta is delivered inside the transcript (hidden custom
+	// message): without stripping, its payload becomes the next recall query —
+	// the self-echo feedback loop the delta plan gates on (echo-guard).
+	it("removes <memory_delta> blocks so the per-turn delta never re-enters query composition or retention", () => {
+		const text = ["hello", "<memory_delta>", "- freshly recalled fact", "</memory_delta>", "end"].join("\n");
+		const stripped = stripMemoryTags(text);
+		expect(stripped).not.toContain("<memory_delta>");
+		expect(stripped).not.toContain("freshly recalled fact");
+		expect(stripped).toContain("hello");
+		expect(stripped).toContain("end");
 	});
 
 	it("uses only the last turn by default and every message with retainFullWindow", () => {
