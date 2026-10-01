@@ -180,6 +180,27 @@ describe("hindsightBackend.start", () => {
 		expect(retainSpy.mock.calls[0]?.[2]?.timestamp).toBeInstanceOf(Date);
 	});
 
+	// An ESC-aborted turn fires `agent_end` with the user prompt present and no
+	// assistant reply yet: retaining that husk spends the turn delta, so the real
+	// answer is lost when the resumed turn completes.
+	it("does not retain an aborted turn ending on the user prompt", async () => {
+		const retainSpy = vi.spyOn(HindsightApi.prototype, "retain").mockResolvedValue({} as never);
+		const session = await startSession(hsSettings({ "hindsight.retainEveryNTurns": 2 }), {
+			sessionId: "s3b",
+			entries: [
+				{ role: "user", text: "first user message that is long enough" },
+				{ role: "assistant", text: "first assistant reply that is long enough" },
+				{ role: "user", text: "second user message aborted before any reply" },
+			],
+		});
+
+		// The retained promise is fire-and-forget; a microtask turn lets the
+		// handler settle without a real timer.
+		session.emit({ type: "agent_end", messages: [] });
+		await Bun.sleep(0);
+		expect(retainSpy).toHaveBeenCalledTimes(0);
+	});
+
 	it("aliases parent state on subagent runs, whose mental-model reloads no-op", async () => {
 		vi.spyOn(HindsightApi.prototype, "listMentalModels").mockResolvedValue({ items: [] } as never);
 		const settings = hsSettings({ "hindsight.mentalModelsEnabled": true });
