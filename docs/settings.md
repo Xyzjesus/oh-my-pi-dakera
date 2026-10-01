@@ -876,7 +876,7 @@ compaction:
    thresholdPercent: -1 # -1 = default reserve-based behavior
    thresholdTokens: -1 # fixed token limit when > 0
 memory:
-   backend: off # off, local, hindsight, mnemopi
+   backend: off # off, local, hindsight, mnemopi, sharpshooter, dakera
 ```
 
 | Key                                      | Type    | Default                                     | Notes                                                                                                                                                                                                                                           |
@@ -898,7 +898,7 @@ memory:
 | `compaction.summaryMaxTokens`            | number  | _(unset)_                                   | Output budget for regular compaction summaries, replacing `min(0.8 × reserve, 16384)` and clamped to the model's output limit. Unset keeps the default; turn-prefix and remote summaries are unaffected.                                        |
 | `compaction.keepRecentTokens`            | number  | `20000`                                     | Recent-history token budget for summary compaction.                                                                                                                                                                                             |
 | `compaction.autoContinue`                | boolean | `true`                                      | Continue automatically after compaction.                                                                                                                                                                                                        |
-| `memory.backend`                         | enum    | `off`                                       | `off`, `local`, `hindsight`, `mnemopi`. Each backend has its own `hindsight.*` / `mnemopi.*` / `memories.*` tuning keys.                                                                                                                        |
+| `memory.backend`                         | enum    | `off`                                       | `off`, `local`, `hindsight`, `mnemopi`, `sharpshooter`, `dakera`. Each backend has its own `hindsight.*` / `mnemopi.*` / `sharpshooter.*` / `dakera.*` / `memories.*` tuning keys.                                                                                                                        |
 | `autolearn.enabled`                      | boolean | `false`                                     | Experimental: enable standing lesson-capture guidance and `manage_skill` (plus `learn` when a memory backend is active). Managed skills live under `<agent dir>/managed-skills`.                                                                |
 | `autolearn.autoContinue`                 | boolean | `false`                                     | After an eligible primary stop, run a private capture turn (uses extra tokens). Off keeps only standing guidance; no hidden reminder is inserted into the next turn. Aborted, plan-mode, and goal-loop turns are skipped.                       |
 | `autolearn.minToolCalls`                 | number  | `5`                                         | Minimum completed tool calls in a primary turn before automatic capture is eligible.                                                                                                                                                            |
