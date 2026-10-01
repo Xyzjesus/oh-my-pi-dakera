@@ -239,7 +239,8 @@ keeping the conversation you can see.
 - Mints a fresh provider session id and re-keys memory state, so the next turn
   rebuilds from the local conversation.
 - Leaves the local transcript, session file, and OMP session-manager identity
-  unchanged; the provider-facing `AgentSession.sessionId` changes.
+  unchanged; the provider-facing `AgentSession.sessionId` changes, so
+  nothing you have said or received is lost.
 
 Because it keeps both the visible and model-facing conversation, `/fresh`
 differs from `/clear` (clear the live/model conversation in place), `/new`

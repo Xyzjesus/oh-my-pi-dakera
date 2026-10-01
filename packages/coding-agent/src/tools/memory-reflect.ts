@@ -1,11 +1,12 @@
 import { type } from "@oh-my-pi/omptype";
 import type { AgentTool, AgentToolResult } from "@oh-my-pi/pi-agent-core";
 import { prompt, untilAborted } from "@oh-my-pi/pi-utils";
+import { runDakeraReflect } from "../dakera/reflect";
 import { ensureBankExists } from "../hindsight/bank";
 import reflectDescription from "../prompts/tools/reflect.md" with { type: "text" };
 import type { ToolSession } from ".";
 import { cfgMemoryBackend } from "../memory-backend/settings";
-import { hasRecallBackend, logFailure, requireHindsight, requireMnemopi } from "./memory-tool-support";
+import { hasRecallBackend, logFailure, requireDakera, requireHindsight, requireMnemopi } from "./memory-tool-support";
 
 const memoryReflectSchema = type({
 	query: type("string").describe("question to answer"),
@@ -36,12 +37,38 @@ export class MemoryReflectTool implements AgentTool<typeof memoryReflectSchema> 
 
 	async execute(_id: string, params: MemoryReflectParams, signal?: AbortSignal): Promise<AgentToolResult> {
 		return untilAborted(signal, async () => {
-			const text = await this.#reflect(params);
+			const text = await this.#reflect(params, signal);
 			return { content: [{ type: "text", text }], details: {} };
 		});
 	}
 
-	#reflect({ query, context }: MemoryReflectParams): Promise<string> {
+	#reflect({ query, context }: MemoryReflectParams, signal: AbortSignal | undefined): Promise<string> {
+		if (cfgMemoryBackend.get(this.session.settings) === "dakera") {
+			const state = requireDakera(this.session);
+			return logFailure("reflect", { backend: "dakera" }, async () => {
+				const modelRegistry = this.session.modelRegistry;
+				if (!modelRegistry) {
+					throw new Error("Dakera reflect has no model registry for this session.");
+				}
+				const extra = context?.trim();
+				// Dakera synthesizes nothing server-side, so the answer is composed
+				// here from the recalled memories (see dakera/reflect.ts).
+				const hits = await state.recallHits(
+					extra ? `${query.trim()}\n\nAdditional context:\n${extra}` : query,
+					signal,
+				);
+				return runDakeraReflect({
+					config: state.config,
+					hits,
+					settings: this.session.settings,
+					modelRegistry,
+					sessionId: state.sessionId,
+					query,
+					context,
+					signal,
+				});
+			});
+		}
 		if (cfgMemoryBackend.get(this.session.settings) === "mnemopi") {
 			const state = requireMnemopi(this.session);
 			return logFailure("reflect", { backend: "mnemopi", bank: state.config.bank }, async () => {

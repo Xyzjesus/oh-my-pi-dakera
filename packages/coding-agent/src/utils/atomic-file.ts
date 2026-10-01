@@ -201,3 +201,17 @@ export async function replaceFileAcrossDevices(source: string, destination: stri
 		logger.warn("Failed to remove moved file's source", { source, error: toError(error).message });
 	});
 }
+
+/**
+ * Flush a directory entry so a freshly renamed file survives a crash. Windows
+ * cannot open a directory for fsync; file contents are still synced before rename.
+ */
+export async function syncDirectory(dir: string): Promise<void> {
+	if (process.platform === "win32") return;
+	const handle = await fs.promises.open(dir, "r");
+	try {
+		await handle.sync();
+	} finally {
+		await handle.close();
+	}
+}

@@ -34,6 +34,7 @@ export * from "./learn";
 export * from "./manage-skill";
 export * from "./memory-edit";
 export * from "./memory-recall";
+export * from "./memory-save-document";
 export * from "./memory-reflect";
 export * from "./memory-retain";
 export * from "./read";

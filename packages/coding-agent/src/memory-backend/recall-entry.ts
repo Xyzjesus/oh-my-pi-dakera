@@ -14,6 +14,9 @@ import type { SessionManager } from "../session/session-manager";
 
 export const MEMORY_RECALL_ENTRY_TYPE = "memory_recall";
 
+/** Custom entry recording that `scope`'s recall was explicitly cleared, so a resume does not restore it. */
+export const MEMORY_RECALL_CLEARED_ENTRY_TYPE = "memory_recall_cleared";
+
 /**
  * Hidden message reporting what changed in a reused recall's memories. Its details
  * ({@link MemoryRecallChangesDetails}) carry the memories still current, so the
@@ -91,6 +94,22 @@ function isMemoryRecallEntryData(data: unknown): data is MemoryRecallEntryData {
 	);
 }
 
+interface MemoryRecallClearedEntryData {
+	version: 1;
+	scope: string;
+}
+
+function isMemoryRecallClearedEntryData(data: unknown): data is MemoryRecallClearedEntryData {
+	return (
+		typeof data === "object" &&
+		data !== null &&
+		"version" in data &&
+		data.version === 1 &&
+		"scope" in data &&
+		typeof data.scope === "string"
+	);
+}
+
 function isMemoryRecallChangesDetails(details: unknown): details is MemoryRecallChangesDetails {
 	return (
 		typeof details === "object" &&
@@ -119,6 +138,14 @@ export function findPersistedRecall(
 	for (let index = entries.length - 1; index >= 0; index--) {
 		const entry = entries[index];
 		if (entry.type === "reset_boundary") return undefined;
+		if (
+			entry.type === "custom" &&
+			entry.customType === MEMORY_RECALL_CLEARED_ENTRY_TYPE &&
+			isMemoryRecallClearedEntryData(entry.data) &&
+			entry.data.scope === scope
+		) {
+			return undefined;
+		}
 		if (entry.type === "message") {
 			turnFollowed = true;
 		} else if (entry.type === "custom_message" && entry.customType === MEMORY_RECALL_CHANGES_MESSAGE_TYPE) {
@@ -151,4 +178,12 @@ export function persistRecall(
 		memories: recall.memories,
 		...(recall.query === undefined ? {} : { query: recall.query }),
 	} satisfies MemoryRecallEntryData);
+}
+
+/** Records an explicit invalidation so cleared recalls are not restored on resume or rebuild. */
+export function clearPersistedRecall(sessionManager: Pick<SessionManager, "appendCustomEntry">, scope: string): void {
+	sessionManager.appendCustomEntry(MEMORY_RECALL_CLEARED_ENTRY_TYPE, {
+		version: 1,
+		scope,
+	} satisfies MemoryRecallClearedEntryData);
 }

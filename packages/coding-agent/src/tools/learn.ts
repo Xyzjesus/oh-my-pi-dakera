@@ -9,7 +9,13 @@ import { localBackend } from "../memory-backend/local-backend";
 import { cfgMemoryBackend } from "../memory-backend/settings";
 import learnDescription from "../prompts/tools/learn.md" with { type: "text" };
 import type { ToolSession } from ".";
-import { hasRecallBackend, rememberToolFact, requireHindsight, requireMnemopi } from "./memory-tool-support";
+import {
+	hasRecallBackend,
+	rememberToolFact,
+	requireDakera,
+	requireHindsight,
+	requireMnemopi,
+} from "./memory-tool-support";
 
 const lessonFields = {
 	memory: type("string").describe("the durable, self-contained lesson to remember (what, when, why)"),
@@ -68,7 +74,7 @@ function requestedSkill(skill: LearnParams["skill"]): LearnParams["skill"] {
 
 /**
  * Persists a lesson to long-term memory and, given a `skill` payload, mints/enhances a managed skill.
- * Gated behind `autolearn.enabled` plus a `hindsight`, `mnemopi`, or `local` memory backend.
+ * Gated behind `autolearn.enabled` plus a `hindsight`, `mnemopi`, `dakera`, or `local` memory backend.
  */
 export class LearnTool implements AgentTool<LearnSchema> {
 	readonly name = "learn";
@@ -155,6 +161,17 @@ export class LearnTool implements AgentTool<LearnSchema> {
 			} catch (error) {
 				throw new Error(`Mnemopi did not store the lesson: ${errorMessage(error)}`, { cause: error });
 			}
+			return "Lesson stored";
+		}
+		if (backend === "dakera") {
+			const state = requireDakera(this.session);
+			const outcome = await state.retainOrQueue(
+				[{ content: params.memory, context: params.context, importance: 0.8 }],
+				{ sessionId: this.session.getSessionId?.() ?? "", toolCallId },
+			);
+			if (outcome.queued > 0) return "Lesson queued for retention";
+			// Mirrors the mnemopi branch: a dropped lesson must not mint a skill.
+			if (outcome.stored === 0) throw new Error("Dakera did not store the lesson (no memory id returned).");
 			return "Lesson stored";
 		}
 		if (backend === "local") {
