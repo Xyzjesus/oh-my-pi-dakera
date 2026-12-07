@@ -62,6 +62,7 @@ import type { ModelRegistry } from "../config/model-registry";
 import { cfgJudgmentAttemptTimeoutMs } from "../config/model-settings";
 import {
 	formatModelStringWithRouting,
+	resolveExactModelIdentity,
 	resolveModelRoleValue,
 	resolveRoleChain,
 	type RoleChainCandidate,
@@ -97,6 +98,8 @@ export interface JudgmentUsage {
 }
 
 export interface JudgeDeps {
+	/** Pin every judgment of this judge to exactly this model: no role chain, no fallbacks. */
+	onlyModel?: Model;
 	settings: Settings;
 	registry: ModelRegistry;
 	/** The session's active model, appended when the judge role does not already route to it. */
@@ -452,9 +455,14 @@ export function nativeJudgeRejection(
 	settings: Settings,
 	registry: ModelRegistry,
 	sessionModel?: Model,
+	onlyModel?: Model,
 ): string | undefined {
 	// Skip resolving the role chain until some candidate was rejected.
 	if (!(registry as RegistryWithRejections)[kRejections]?.size) return undefined;
+	if (onlyModel) {
+		const rejection = activeRejection(registry, { model: onlyModel, explicit: true });
+		return rejection ? `${formatModelStringWithRouting(onlyModel)} ${rejection.reason}` : undefined;
+	}
 	let first: string | undefined;
 	for (const candidate of allowedJudgeCandidates(judgeRoleChain(settings, registry), settings, sessionModel)) {
 		const rejection = activeRejection(registry, candidate);
@@ -492,6 +500,26 @@ function allowedJudgeCandidates(
 /** Resolve a live judge-role chain. Candidates resolve lazily and are reused for {@link CANDIDATE_TTL_MS}. With `deps.leadModel`, that model is tried first. */
 export function resolveJudge(deps: JudgeDeps): ChainJudge {
 	return new ChainJudge(deps);
+}
+
+/**
+ * Resolve `selector` to exactly one native judgment model available to this
+ * session: a canonical `provider/model` identity (routing pin supported) that
+ * answers native judgments and survives the auxiliary-model policy. Whitespace
+ * is ignored; an empty, unknown, non-native, or policy-forbidden selector
+ * resolves to nothing. Never consults the `judge` role chain.
+ */
+export function resolvePinnedNativeJudgeModel(
+	selector: string,
+	settings: Settings,
+	registry: ModelRegistry,
+	sessionModel?: Model,
+): Model | undefined {
+	const identity = selector.trim();
+	if (!identity) return undefined;
+	const model = resolveExactModelIdentity(identity, { getAvailable: () => registry.getAvailable("all") });
+	if (!model || !isJudgmentApi(model.api)) return undefined;
+	return allowedJudgeCandidates([{ model, explicit: true }], settings, sessionModel).length > 0 ? model : undefined;
 }
 
 /** What a per-turn classifier needs to judge on its session's behalf through {@link judgeNatively}. */
@@ -773,6 +801,11 @@ export class ChainJudge implements Judge {
 	}
 
 	#roleChains(): { roleChain: RoleChainCandidate[]; list: RoleChainCandidate[] } {
+		const onlyModel = this.#deps.onlyModel;
+		if (onlyModel) {
+			const chain: RoleChainCandidate[] = [{ model: onlyModel, explicit: true }];
+			return { roleChain: chain, list: chain };
+		}
 		const { settings, registry, leadModel, purpose } = this.#deps;
 		const cached = cachedJudgeRoleChain(settings, registry);
 		const selector = leadModel?.trim();
@@ -794,8 +827,13 @@ export class ChainJudge implements Judge {
 	}
 
 	#resolveCandidates(request?: JudgmentRequest): RoleChainCandidate[] {
-		const { sessionModel } = this.#deps;
+		const { sessionModel, onlyModel } = this.#deps;
 		const resolved = this.#roleChains();
+		// A pinned model stands alone: no session fallback may widen the route.
+		const withFallback = onlyModel
+			? (candidates: RoleChainCandidate[]) => candidates
+			: (candidates: RoleChainCandidate[], requiresImages = false) =>
+					withSessionFallback(candidates, sessionModel, requiresImages);
 		const restricted = cfgNoJudge.get(this.#deps.settings) || cfgOffline.get(this.#deps.settings);
 		if (restricted && !sessionModel?.provider) return [];
 		const roleChain = restricted
@@ -809,10 +847,10 @@ export class ChainJudge implements Judge {
 				candidate => nativeJudgmentSupportsBoxes(candidate.model) && nativeTakesImages(candidate.model, images),
 			);
 		}
-		if (images.length > 0) return withSessionFallback(imageJudgeRoleChain(roleChain, images), sessionModel, true);
-		if (restricted) return withSessionFallback(chain, sessionModel);
+		if (images.length > 0) return withFallback(imageJudgeRoleChain(roleChain, images), true);
+		if (restricted) return withFallback(chain);
 		if (chain === this.#candidates?.chain) return this.#candidates.list;
-		const list = withSessionFallback(chain, sessionModel);
+		const list = withFallback(chain);
 		this.#candidates = { chain, list };
 		return list;
 	}

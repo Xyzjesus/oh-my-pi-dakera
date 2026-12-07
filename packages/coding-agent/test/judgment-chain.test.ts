@@ -1363,3 +1363,203 @@ describe("ChainJudge", () => {
 		]);
 	});
 });
+
+describe("find pinned judge", () => {
+	const SEARCH = {
+		...JEV_PREVIEW,
+		id: "jev-search",
+		provider: "search",
+		baseUrl: "https://search.example.test/",
+	} as Model<Api>;
+	const VERIFY = {
+		...JEV_PREVIEW,
+		id: "jev-verify",
+		provider: "verify",
+		baseUrl: "https://verify.example.test/",
+	} as Model<Api>;
+	const SEARCH_URL = "https://search.example.test/v1/systemone";
+	const VERIFY_URL = "https://verify.example.test/v1/systemone";
+	const KEYS_ALL = { ...KEYS, search: "s-key", verify: "v-key" };
+
+	/** Noul 0.9 for every question whose state mentions `routeWorkload`, else 0.05. */
+	function routeAnswer(body: string, model: string): Response {
+		const request = JSON.parse(body) as { questions: Record<string, unknown>; state: unknown };
+		const hot = JSON.stringify(request.state).includes("routeWorkload");
+		const answers: Record<string, { type: string; noul: number }> = {};
+		for (const key of Object.keys(request.questions)) answers[key] = { type: "noul", noul: hot ? 0.9 : 0.05 };
+		return Response.json({ model, answers, usage: { input_tokens: 8, output_tokens: 2 } });
+	}
+
+	async function pinnedProject() {
+		const temp = TempDir.createSync("@omp-pinned-find-");
+		await Bun.write(`${temp.join("router.ts")}`, "export function routeWorkload() { return 1; }\n");
+		await Bun.write(`${temp.join("util.ts")}`, "export const util = 1;\n");
+		await Bun.write(`${temp.join("readme.md")}`, "docs only\n");
+		return temp;
+	}
+
+	function findSession(cwd: string, settings: Settings, registry: ModelRegistry) {
+		return {
+			cwd,
+			hasUI: false,
+			getSessionFile: () => null,
+			getSessionSpawns: () => "*",
+			settings,
+			modelRegistry: registry,
+		};
+	}
+
+	it("routes find only to the pinned search model while the judge role chain still answers from its own route", async () => {
+		const temp = await pinnedProject();
+		try {
+			const settings = Settings.isolated({
+				modelRoles: { judge: ref(JEV_PREVIEW) },
+				"find.enabled": "on",
+				"find.judgeModel": ref(SEARCH),
+			});
+			const registry = makeRegistry([JEV_PREVIEW, SEARCH], KEYS_ALL);
+			const { urls } = mockFetch((url, body) => (url === SEARCH_URL ? routeAnswer(body, "jev-search") : decision()));
+			const result = await new FindTool(findSession(temp.join(), settings, registry)).execute("x", {
+				query: "where is routeWorkload defined",
+				grep_keywords: [],
+			});
+			const text = firstTextLocal(result);
+			expect(text).toContain("router.ts");
+			expect(urls.every(url => url === SEARCH_URL)).toBe(true);
+
+			// The judge role keeps its own route: a separate ChainJudge answers from A, untouched by find.
+			const roleJudge = new ChainJudge({ settings, registry, purpose: "test" });
+			await expect(roleJudge.judge(LEVEL_REQUEST)).resolves.toMatchObject({
+				answers: { level: { choice: "high" } },
+			});
+			expect(urls).toContain(TYPESAFE_URL);
+		} finally {
+			temp.removeSync();
+		}
+	});
+
+	it("fails closed when the pinned model rejects, without sending find traffic to the judge chain", async () => {
+		const temp = await pinnedProject();
+		try {
+			const settings = Settings.isolated({
+				modelRoles: { judge: ref(JEV_PREVIEW) },
+				"find.enabled": "on",
+				"find.judgeModel": ref(SEARCH),
+			});
+			const registry = makeRegistry([JEV_PREVIEW, SEARCH], KEYS_ALL);
+			const { urls } = mockFetch(url =>
+				url === SEARCH_URL ? Response.json({ error: { message: "forbidden" } }, { status: 403 }) : decision(),
+			);
+			const result = await new FindTool(findSession(temp.join(), settings, registry)).execute("x", {
+				query: "where is routeWorkload defined",
+				grep_keywords: [],
+			});
+			// The unavailable report names only the pinned route's rejection.
+			expect(firstTextLocal(result)).toMatch(
+				/find is disabled for this session: judge search\/jev-search rejected the account \(403\)/,
+			);
+			expect(result.isError).toBe(true);
+			expect(urls.every(url => url === SEARCH_URL)).toBe(true);
+		} finally {
+			temp.removeSync();
+		}
+	});
+
+	it("gates `auto` on the pinned model, not on the judge role chain", async () => {
+		const temp = await pinnedProject();
+		try {
+			// A healthy pinned native model keeps find enabled even with the judge chain rejected.
+			const healthy = Settings.isolated({
+				modelRoles: { judge: ref(JEV_PREVIEW) },
+				"find.judgeModel": ref(SEARCH),
+			});
+			const healthyRegistry = makeRegistry([JEV_PREVIEW, SEARCH], KEYS_ALL);
+			const { urls } = mockFetch((url, body) => {
+				if (url === TYPESAFE_URL)
+					return Response.json({ detail: { error_type: "billing_error" } }, { status: 402 });
+				return routeAnswer(body, "jev-search");
+			});
+			await expect(
+				new ChainJudge({ settings: healthy, registry: healthyRegistry, purpose: "test" }).judge(LEVEL_REQUEST),
+			).rejects.toThrow("402");
+			expect(isFindEnabled(findSession(temp.join(), healthy, healthyRegistry))).toBe(true);
+			const before = urls.length;
+			const result = await new FindTool(findSession(temp.join(), healthy, healthyRegistry)).execute("x", {
+				query: "where is routeWorkload defined",
+				grep_keywords: [],
+			});
+			expect(firstTextLocal(result)).toContain("router.ts");
+			expect(urls.slice(before).every(url => url === SEARCH_URL)).toBe(true);
+
+			// A non-native pinned model keeps find off under `auto` and fails closed on execute.
+			const chat = Settings.isolated({
+				modelRoles: { judge: ref(JEV_PREVIEW) },
+				"find.judgeModel": ref(ONLINE),
+			});
+			const chatRegistry = makeRegistry([JEV_PREVIEW, ONLINE, SEARCH], KEYS_ALL);
+			expect(isFindEnabled(findSession(temp.join(), chat, chatRegistry))).toBe(false);
+			await expect(
+				new FindTool(findSession(temp.join(), chat, chatRegistry)).execute("x", {
+					query: "where is routeWorkload defined",
+					grep_keywords: [],
+				}),
+			).rejects.toThrow(/find\.judgeModel.*Use grep\./s);
+
+			// An unknown selector fails closed the same way.
+			const unknown = Settings.isolated({
+				modelRoles: { judge: ref(JEV_PREVIEW) },
+				"find.enabled": "on",
+				"find.judgeModel": "search/missing-model",
+			});
+			const unknownRegistry = makeRegistry([JEV_PREVIEW, SEARCH], KEYS_ALL);
+			await expect(
+				new FindTool(findSession(temp.join(), unknown, unknownRegistry)).execute("x", {
+					query: "where is routeWorkload defined",
+					grep_keywords: [],
+				}),
+			).rejects.toThrow(/find\.judgeModel "search\/missing-model".*Use grep\./s);
+		} finally {
+			temp.removeSync();
+		}
+	});
+
+	it("pins verification to find.verifyModel and keeps its failures from falling back to the search or judge chain", async () => {
+		const temp = await pinnedProject();
+		try {
+			const settings = Settings.isolated({
+				modelRoles: { judge: ref(JEV_PREVIEW) },
+				"find.enabled": "on",
+				"find.judgeModel": ref(SEARCH),
+				"find.verifyModel": ref(VERIFY),
+			});
+			const registry = makeRegistry([JEV_PREVIEW, SEARCH, VERIFY], KEYS_ALL);
+			let verifyStarted = false;
+			const { urls } = mockFetch((url, body) => {
+				if (url === VERIFY_URL) {
+					verifyStarted = true;
+					return Response.json({ error: { message: "forbidden" } }, { status: 403 });
+				}
+				if (url === SEARCH_URL) return routeAnswer(body, "jev-search");
+				return decision();
+			});
+			const result = await new FindTool(findSession(temp.join(), settings, registry)).execute("x", {
+				query: "where is routeWorkload defined",
+				grep_keywords: [],
+			});
+			const details = result.details!;
+			expect(details.coverage).toBe("partial");
+			expect(verifyStarted).toBe(true);
+			// Every request went to the pinned search model or the pinned verify model, never to the judge chain.
+			expect(urls.every(url => url === SEARCH_URL || url === VERIFY_URL)).toBe(true);
+			// Verification failure marks coverage partial instead of degrading to the other routes.
+			expect(urls.filter(url => url === VERIFY_URL).length).toBeGreaterThan(0);
+			expect(details.stats.failed).toBeGreaterThan(0);
+		} finally {
+			temp.removeSync();
+		}
+	});
+});
+
+function firstTextLocal(result: { content: Array<{ type: string; text?: string }> }): string {
+	return result.content[0]?.type === "text" ? (result.content[0].text ?? "") : "";
+}

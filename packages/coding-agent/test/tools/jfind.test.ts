@@ -30,7 +30,7 @@ import { eligibleFile, renderTree, resolveSearchRoot } from "@oh-my-pi/pi-coding
 import { resolveSearchResultPath } from "@oh-my-pi/pi-coding-agent/tools/path-utils";
 import { cfgFindTimeoutMs } from "@oh-my-pi/pi-coding-agent/tools/settings";
 import { ToolAbortError } from "@oh-my-pi/pi-coding-agent/tools/tool-errors";
-import { formatDuration, removeWithRetries } from "@oh-my-pi/pi-utils";
+import { formatDuration, removeWithRetries, TempDir } from "@oh-my-pi/pi-utils";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 import { rejectionOf } from "../helpers/rejection";
 
@@ -728,5 +728,99 @@ describe("jfind cascade", () => {
 		expect(result.stats.failures).toEqual(["filenames: spotlight HTTP 503: unavailable"]);
 		// The judge took over, so the search itself is complete.
 		expect(result.coverage).toBe("complete");
+	});
+});
+
+describe("omp find CLI pinned judge", () => {
+	it("returns hits through the pinned judge and fails closed on an unknown selector", async () => {
+		const temp = TempDir.createSync("@omp-find-cli-");
+		let server: ReturnType<typeof Bun.serve> | undefined;
+		try {
+			const home = temp.join();
+			const projectDir = temp.join("project");
+			const agentDir = temp.join("agent");
+			await Promise.all([fs.mkdir(path.join(projectDir, ".omp"), { recursive: true }), fs.mkdir(agentDir)]);
+			await Bun.write(path.join(projectDir, "router.ts"), "export function routeWorkload() { return 1; }\n");
+			await Bun.write(path.join(projectDir, "util.ts"), "export const util = 1;\n");
+
+			let requests = 0;
+			server = Bun.serve({
+				port: 0,
+				fetch: async req => {
+					requests++;
+					const body = (await req.json()) as { questions: Record<string, unknown>; state: unknown };
+					const hot = JSON.stringify(body.state).includes("routeWorkload");
+					const answers: Record<string, NoulAnswer> = {};
+					for (const key of Object.keys(body.questions)) answers[key] = { type: "noul", noul: hot ? 0.9 : 0.05 };
+					return Response.json({ model: "jev-cli", answers, usage: { input_tokens: 8, output_tokens: 2 } });
+				},
+			});
+			const port = server.port;
+			await Bun.write(
+				path.join(agentDir, "models.yml"),
+				`providers:
+  searchp:
+    baseUrl: http://127.0.0.1:${port}/v1
+    apiKey: dummy-key
+    models:
+      - id: jev-cli
+        api: typesafe
+        baseUrl: http://127.0.0.1:${port}
+        input: [text]
+        contextWindow: 262144
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+`,
+			);
+			const configPath = path.join(projectDir, ".omp", "config.yml");
+			await Bun.write(configPath, "find:\n  judgeModel: searchp/jev-cli\n");
+
+			const cli = new URL("../../src/cli/find-cli.ts", import.meta.url).href;
+			const runCli = async () => {
+				const probe = temp.join("probe.ts");
+				await Bun.write(
+					probe,
+					[
+						`import { runFindCommand } from ${JSON.stringify(cli)};`,
+						`await runFindCommand({ query: "where is routeWorkload defined", path: ".", keywords: [], hidden: false, json: true, quiet: true, });`,
+					].join("\n"),
+				);
+				const child = Bun.spawn([process.execPath, probe], {
+					cwd: projectDir,
+					stdout: "pipe",
+					stderr: "pipe",
+					env: {
+						...Bun.env,
+						HOME: home,
+						USERPROFILE: home,
+						NO_COLOR: "1",
+						PI_CODING_AGENT_DIR: agentDir,
+						PI_TEST_RUNTIME: "1",
+					},
+				});
+				const [exitCode, output, error] = await Promise.all([
+					child.exited,
+					new Response(child.stdout).text(),
+					new Response(child.stderr).text(),
+				]);
+				return { exitCode, output, error };
+			};
+
+			const good = await runCli();
+			expect(good.exitCode).toBe(0);
+			const report = JSON.parse(good.output) as { hits: Array<{ rel: string; contentScore: number }> };
+			expect(report.hits.map(hit => hit.rel)).toContain("router.ts");
+			const pinnedRequests = requests;
+			expect(pinnedRequests).toBeGreaterThan(0);
+
+			// An unknown pinned selector fails closed: no judgment traffic, exit 1, find.judgeModel named.
+			await Bun.write(configPath, "find:\n  judgeModel: searchp/missing\n");
+			const bad = await runCli();
+			expect(bad.exitCode).toBe(1);
+			expect(bad.error).toContain("find.judgeModel");
+			expect(requests).toBe(pinnedRequests);
+		} finally {
+			server?.stop(true);
+			temp.removeSync();
+		}
 	});
 });
