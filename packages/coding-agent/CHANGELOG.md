@@ -4,6 +4,9 @@
 
 ### Added
 
+- Added `find.parallel` (default `16`) to cap the judge requests `find` keeps in flight at once. Set it to `1` or `2` for a judge that answers one request at a time, such as a local decision model, so queued requests stop waiting past their attempt timeout and being retried.
+- Added a durable outbox for explicit Dakera writes: when the server cannot be reached, `retain` and `learn` park the batch on disk and report it as "queued for retry" instead of failing; a later drain delivers it, and events the server rejects or events older than 7 days are parked in quarantine for review. `/memory stats` shows the queued batches (`/memory queue`).
+- Added Dakera recall-block headlines: block rows under `dakera.recallMinRank` (default `0`, disabled) or older than `dakera.recallDetailAfterDays` (default `30`) render as one-line `[weak]`/`[old]` pointers with a recall-tool hint instead of full text, and a compacted transcript renders as its distilled-fact summary.
 - With Steering Target set to `aside`, `Tab` on an empty prompt minimizes the open aside above it; a shown prediction still takes `Tab` first
 - The Fireworks Tier setting now also applies to Fireworks Nexus models that have a Priority lane ([#23851](https://github.com/can1357/oh-my-pi/pull/23851) by [@eggpeat](https://github.com/eggpeat)).
 - Added a hidden `--resume-prefix '<json argv array>'` flag so launchers that wrap omp are kept when a terminal restores the session ([#21064](https://github.com/can1357/oh-my-pi/pull/21064) by [@Dangerboi](https://github.com/Dangerboi))
@@ -18,6 +21,11 @@
 
 ### Fixed
 
+- A failed Dakera automatic recall now pauses further automatic recalls (`dakera.recallCooldownMs`, default 60 s, doubling up to 30 minutes) instead of retrying the server on every prompt; explicit `recall` and `reflect` calls are never paused.
+- Dakera sessions now retain their remaining completed turns when the session closes below the retain cadence, record the retained user-turn count as a `dakera_retain` entry in the transcript (so a resumed process never resends or skips turns), and catch failed retains up on the next agent end; a cwd move detaches the backend without capturing the transcript under the stale scope.
+- `dakera.apiUrl` and `dakera.apiToken` are now read only from operator settings layers (global, `--config`, runtime) and `DAKERA_API_URL`/`DAKERA_API_TOKEN`; project settings files can no longer point session memory traffic or the bearer token at another server.
+- Dakera recall snippets no longer move into the append prompt on base-prompt rebuilds: the recalled `<memories>` block stays a trailing system-prompt block across rebuilds (matching first-turn promotion and keeping the prompt cache warm), and `/memory view` shows instructions plus the active recall block.
+- A resumed Dakera process now reuses the recall already recorded in its transcript instead of recalling the server again (`memory_recall` entries carry the block, its query and the memory scope; `/memory clear` records a `memory_recall_cleared` marker and a scope change forces a fresh recall).
 - In Tern, mid-turn asides no longer show a "/btw answer ready" message when they finish.
 - `/usage` now shows how far a window past its limit is used (for example, `107% used` in red) instead of `0% free` or `100%`.
 - Opening a folder that came with its own `.git` (an unpacked archive, a shared drive) no longer runs commands set in that repository's git config ([#23864](https://github.com/can1357/oh-my-pi/issues/23864)).
@@ -179,16 +187,6 @@
 - `learn` ignores blank optional `skill` values on lesson-only calls instead of failing or requesting write approval ([#22888](https://github.com/can1357/oh-my-pi/issues/22888)).
 - Replies to `/skill:<name>` now stream below the skill card ([#22861](https://github.com/can1357/oh-my-pi/issues/22861)).
 - Added `task.capEffortAtParent` (default on): turn it off to let subagents think at their own configured level, above the agent that spawned them, so a lead at `medium` can run a worker whose role is set to `:xhigh` ([#23614](https://github.com/can1357/oh-my-pi/pull/23614) by [@turgaybulut](https://github.com/turgaybulut)).
-- Added a durable outbox for explicit Dakera writes: when the server cannot be reached, `retain` and `learn` park the batch on disk and report it as "queued for retry" instead of failing; a later drain delivers it, and events the server rejects or events older than 7 days are parked in quarantine for review. `/memory stats` shows the queued batches (`/memory queue`).
-- Added Dakera recall-block headlines: block rows under `dakera.recallMinRank` (default `0`, disabled) or older than `dakera.recallDetailAfterDays` (default `30`) render as one-line `[weak]`/`[old]` pointers with a recall-tool hint instead of full text, and a compacted transcript renders as its distilled-fact summary.
-
-### Fixed
-
-- A failed Dakera automatic recall now pauses further automatic recalls (`dakera.recallCooldownMs`, default 60 s, doubling up to 30 minutes) instead of retrying the server on every prompt; explicit `recall` and `reflect` calls are never paused.
-- Dakera sessions now retain their remaining completed turns when the session closes below the retain cadence, record the retained user-turn count as a `dakera_retain` entry in the transcript (so a resumed process never resends or skips turns), and catch failed retains up on the next agent end; a cwd move detaches the backend without capturing the transcript under the stale scope.
-- `dakera.apiUrl` and `dakera.apiToken` are now read only from operator settings layers (global, `--config`, runtime) and `DAKERA_API_URL`/`DAKERA_API_TOKEN`; project settings files can no longer point session memory traffic or the bearer token at another server.
-- Dakera recall snippets no longer move into the append prompt on base-prompt rebuilds: the recalled `<memories>` block stays a trailing system-prompt block across rebuilds (matching first-turn promotion and keeping the prompt cache warm), and `/memory view` shows instructions plus the active recall block.
-- A resumed Dakera process now reuses the recall already recorded in its transcript instead of recalling the server again (`memory_recall` entries carry the block, its query and the memory scope; `/memory clear` records a `memory_recall_cleared` marker and a scope change forces a fresh recall).
 
 ## [19.8.6] - 2026-12-20
 

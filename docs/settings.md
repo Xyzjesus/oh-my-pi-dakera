@@ -780,6 +780,8 @@ Individual built-in tools and Eval preludes are toggled by their own keys, e.g. 
 
 `find.timeoutMs` (milliseconds, an integer from `1000` to `600000`; default `20000`) sets the deadline for the keyword scan and judge requests. The tool returns the hits it verified before the deadline. File reads can continue past the deadline and leave no time for verification. Raise the budget for a slow or serial judge. This setting does not affect the `omp find` CLI (see [find](./tools/find.md)).
 
+`find.parallel` (an integer from `1` to `64`; default `16`) caps how many judge requests `find` keeps in flight at once, per stage and across a session's concurrent searches. Lower it to `1` or `2` for a judge that answers one request at a time, such as a local decision model: requests queued behind a larger fan-out otherwise wait past their attempt timeout and are retried, which only lengthens the queue (see [find](./tools/find.md)).
+
 `find.verifyModel` (an unset-by-default model selector, e.g. `openrouter/liquid/d1-ultra`) tries that model first for passage verification; filename and sketch ranking stay on the `judge` role. It resolves against the judge role's candidates, then falls back to the role chain without duplicates under the same fallback rules; a selector matching nothing logs a warning and leaves verification on the plain `judge` chain (see [find](./tools/find.md)). Empty or whitespace-only values are unset.
 
 ### Window-scoped computer use

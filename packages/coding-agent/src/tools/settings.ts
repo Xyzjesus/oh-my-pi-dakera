@@ -792,6 +792,19 @@ export const cfgAstEditEnabled = register({
 	},
 });
 
+export const cfgFindJudgeModel = register({
+	id: "find.judgeModel",
+	type: "string",
+	default: undefined,
+	ui: {
+		tab: "tools",
+		group: "Find",
+		label: "Find Judgment Model",
+		description:
+			"Exact canonical provider/model (routing pin supported) that runs every find judgment wave: filename, sketch, and — unless find.verifyModel overrides it — passage verification. No fallback to the judge role; invalid or unavailable selectors fail find closed. Unset: the judge role runs find",
+	},
+});
+
 export const cfgFindVerifyModel = register({
 	id: "find.verifyModel",
 	type: "string",
@@ -801,7 +814,7 @@ export const cfgFindVerifyModel = register({
 		group: "Find",
 		label: "Find Verification Model",
 		description:
-			"Model selector (e.g. openrouter/liquid/d1-ultra) tried first for find's passage verification, before the judge role; filename and sketch ranking stay on the judge role. Unset: the judge role verifies too",
+			"Model selector tried first for find's passage verification. Unset: the judge role verifies too. With find.judgeModel set, only an exact canonical provider/model is accepted and verification uses it exclusively — an error there marks coverage partial instead of falling back",
 	},
 });
 
@@ -815,7 +828,7 @@ export const cfgFindEnabled = register({
 		group: "Available Tools",
 		label: "Find (semantic grep)",
 		description:
-			"Enable the find tool: natural-language search for files and line ranges, judged by the judge model role. Auto enables it when the first usable judge is native",
+			"Enable the find tool: natural-language search for files and line ranges, judged by the judge model role (or find.judgeModel when set). Auto enables it when the first usable judge is native",
 		options: [
 			{
 				value: "auto",
@@ -902,6 +915,44 @@ export const cfgFindTimeoutMs = register({
 			{ value: "120000", label: "2 minutes" },
 			{ value: "300000", label: "5 minutes" },
 			{ value: "600000", label: "10 minutes" },
+		],
+	},
+});
+
+/** Bounds for {@link cfgFindParallel}. */
+const FIND_PARALLEL_MIN = 1;
+const FIND_PARALLEL_MAX = 64;
+
+/**
+ * Judge requests `find` keeps in flight at once, per wave and across a session's concurrent searches.
+ * A judge that answers one request at a time (a local decision model) needs 1–2: queued requests otherwise
+ * wait past the per-attempt timeout and are retried, which only lengthens the queue.
+ */
+export const cfgFindParallel = register({
+	id: "find.parallel",
+	type: "number",
+	default: 16,
+	// The registry reads a non-number config value as the default, so quoted text must fail here.
+	validate: raw => {
+		if (raw === undefined || raw === null) return;
+		if (typeof raw !== "number" || !Number.isInteger(raw) || raw < FIND_PARALLEL_MIN || raw > FIND_PARALLEL_MAX) {
+			throw new Error(
+				`Invalid find.parallel: expected an integer from ${FIND_PARALLEL_MIN} to ${FIND_PARALLEL_MAX}, got ${Bun.inspect(raw)}.`,
+			);
+		}
+	},
+	ui: {
+		tab: "tools",
+		group: "Find",
+		label: "Find Parallel Requests",
+		description:
+			"Judge requests find keeps in flight at once (1 to 64). Lower it to 1 or 2 for a judge that answers one request at a time, such as a local decision model",
+		options: [
+			{ value: "1", label: "1 (one request at a time)" },
+			{ value: "2", label: "2" },
+			{ value: "4", label: "4" },
+			{ value: "8", label: "8" },
+			{ value: "16", label: "16" },
 		],
 	},
 });
