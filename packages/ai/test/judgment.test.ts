@@ -24,7 +24,7 @@ import {
 	TextJudge,
 } from "@oh-my-pi/pi-ai";
 import type { ImageContent } from "@oh-my-pi/pi-ai/types";
-import { ConfigurationError, ValidationError } from "@oh-my-pi/pi-ai/error";
+import { ConfigurationError, ProviderResponseError, ValidationError } from "@oh-my-pi/pi-ai/error";
 import { withCredentialRedaction } from "@oh-my-pi/pi-ai/providers/transform-messages";
 import { withEnv } from "./helpers";
 
@@ -383,6 +383,29 @@ describe("TextJudge", () => {
 });
 
 describe("NativeJudge", () => {
+	it("distinguishes successful HTTP provider errors without exposing private response content", async () => {
+		for (const body of [
+			' \n{"error":{"code":"prefill_memory_exceeded","message":"sample private content"}}',
+			'{"error":"sample private content"}',
+		]) {
+			const { fetch } = recorder(() => new Response(body, { status: 200 }));
+			try {
+				await native({ fetch }).judge(request);
+				throw new Error("expected provider error");
+			} catch (error) {
+				expect(error).toBeInstanceOf(ProviderResponseError);
+				expect(error).toMatchObject({ kind: "runtime" });
+				expect(String(error)).toContain("returned an error in a successful judgment response");
+				expect(String(error)).not.toContain("sample private content");
+			}
+		}
+		const { fetch } = recorder(() => Response.json({ unexpected: true }));
+		await expect(native({ fetch }).judge(request)).rejects.toMatchObject({
+			kind: "envelope",
+			message: expect.stringContaining("returned a malformed judgment response"),
+		});
+	});
+
 	it("posts the request verbatim with a bearer key and the default User-Agent, and maps the answer and usage", async () => {
 		const { sent, fetch } = recorder();
 		const result = await native({ baseUrl: "https://ts.example/", model: "jev-test", fetch }).judge(request);

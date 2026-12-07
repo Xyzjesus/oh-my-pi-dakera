@@ -792,6 +792,19 @@ export const cfgAstEditEnabled = register({
 	},
 });
 
+export const cfgFindJudgeModel = register({
+	id: "find.judgeModel",
+	type: "string",
+	default: undefined,
+	ui: {
+		tab: "tools",
+		group: "Find",
+		label: "Find Judgment Model",
+		description:
+			"Exact canonical provider/model (routing pin supported) that runs every find judgment wave: filename, sketch, and — unless find.verifyModel overrides it — passage verification. No fallback to the judge role; invalid or unavailable selectors fail find closed. Unset: the judge role runs find",
+	},
+});
+
 export const cfgFindVerifyModel = register({
 	id: "find.verifyModel",
 	type: "string",
@@ -801,7 +814,7 @@ export const cfgFindVerifyModel = register({
 		group: "Find",
 		label: "Find Verification Model",
 		description:
-			"Model selector (e.g. openrouter/liquid/d1-ultra) tried first for find's passage verification, before the judge role; filename and sketch ranking stay on the judge role. Unset: the judge role verifies too",
+			"Model selector tried first for find's passage verification. Unset: the judge role verifies too. With find.judgeModel set, only an exact canonical provider/model is accepted and verification uses it exclusively — an error there marks coverage partial instead of falling back",
 	},
 });
 
@@ -815,7 +828,7 @@ export const cfgFindEnabled = register({
 		group: "Available Tools",
 		label: "Find (semantic grep)",
 		description:
-			"Enable the find tool: natural-language search for files and line ranges, judged by the judge model role. Auto enables it when the first usable judge is native",
+			"Enable the find tool: natural-language search for files and line ranges, judged by the judge model role (or find.judgeModel when set). Auto enables it when the first usable judge is native",
 		options: [
 			{
 				value: "auto",

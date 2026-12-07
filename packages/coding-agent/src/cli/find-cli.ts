@@ -11,9 +11,10 @@ import { openStandaloneJudge } from "../judgment/standalone";
 import { standaloneFindSpotlight } from "../spotlight/session";
 import { formatPathRelativeToCwd, resolveSearchResultPath } from "../tools/path-utils";
 import { type CascadeResult, runCascade } from "../tools/jfind/cascade";
+import { type ChainJudge } from "../judgment";
 import { rankedHeat } from "../tools/jfind/passages";
 import { resolveSearchRoot, type SearchRoot } from "../tools/jfind/tree";
-import { cfgFindHitThreshold, cfgFindVerifyModel } from "../tools/settings";
+import { cfgFindHitThreshold, cfgFindJudgeModel, cfgFindVerifyModel } from "../tools/settings";
 
 export interface FindCommandArgs {
 	query: string;
@@ -111,12 +112,47 @@ export async function runFindCommand(cmd: FindCommandArgs): Promise<void> {
 	// scope has none of its own, so it keeps the caller's.
 	const baseCwd = root.type === "directory" && !isUrlPath(root.path) ? root.path : cwd;
 	log("resolving judge");
-	const { judge, settings, leadJudge, close } = await openStandaloneJudge(baseCwd, "find");
+	const { judge: roleJudge, settings, leadJudge, pinnedJudge, close } = await openStandaloneJudge(baseCwd, "find");
 	if (cmd.noJudge) cfgNoJudge.override(settings, true);
 	if (cmd.noSpotlight) cfgNoSpotlight.override(settings, true);
 	if (cmd.offline) cfgOffline.override(settings, true);
-	const verifyModel = cfgFindVerifyModel.get(settings)?.trim();
-	const verifyJudge = verifyModel ? leadJudge(verifyModel) : undefined;
+	// A pinned find judge stands alone: no role-chain fallback, and an unresolvable
+	// selector fails closed instead of silently degrading to the judge role.
+	let judge: ChainJudge = roleJudge;
+	let verifyJudge: ChainJudge | undefined;
+	const pinnedSelector = cfgFindJudgeModel.get(settings)?.trim();
+	const resolvePinned = (selector: string, option: string): ChainJudge | undefined => {
+		const pinned = pinnedJudge(selector);
+		if (!pinned) {
+			console.error(
+				chalk.red(`${option} "${selector}" does not resolve to an available native judgment model. Use grep.`),
+			);
+			process.exitCode = 1;
+		}
+		return pinned;
+	};
+	if (pinnedSelector) {
+		const pinned = resolvePinned(pinnedSelector, "find.judgeModel");
+		if (!pinned) {
+			close();
+			return;
+		}
+		judge = pinned;
+		const verifySelector = cfgFindVerifyModel.get(settings)?.trim();
+		if (verifySelector) {
+			const verify = resolvePinned(verifySelector, "find.verifyModel");
+			if (!verify) {
+				close();
+				return;
+			}
+			verifyJudge = verify;
+		} else {
+			verifyJudge = pinned;
+		}
+	} else {
+		const verifyModel = cfgFindVerifyModel.get(settings)?.trim();
+		verifyJudge = verifyModel ? leadJudge(verifyModel) : undefined;
+	}
 	const spotlight = standaloneFindSpotlight(settings);
 	try {
 		const started = performance.now();
