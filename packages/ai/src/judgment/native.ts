@@ -551,6 +551,19 @@ export class NativeJudge implements Judge {
 		);
 		const decoded = this.#wire.decode(payload, request);
 		if (!decoded) {
+			const error = isRecord(payload) ? payload.error : undefined;
+			if (
+				(typeof error === "string" && error.trim().length > 0) ||
+				(isRecord(error) && typeof error.message === "string" && error.message.trim().length > 0)
+			) {
+				throw new AIError.ProviderResponseError(
+					`${this.label} returned an error in a successful judgment response`,
+					{
+						provider: this.provider,
+						kind: "runtime",
+					},
+				);
+			}
 			throw new AIError.ProviderResponseError(`${this.label} returned a malformed judgment response`, {
 				provider: this.provider,
 				kind: "envelope",

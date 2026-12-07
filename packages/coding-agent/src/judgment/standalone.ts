@@ -6,7 +6,7 @@
 import { ModelRegistry } from "../config/model-registry";
 import { Settings } from "../config/settings";
 import { discoverAuthStorage, loadCliExtensionProviders } from "../sdk";
-import { type ChainJudge, type JudgeDeps, resolveJudge, sharedJudgmentCache } from ".";
+import { type ChainJudge, type JudgeDeps, resolveJudge, resolvePinnedNativeJudgeModel, sharedJudgmentCache } from ".";
 
 export interface StandaloneJudge {
 	judge: ChainJudge;
@@ -14,6 +14,8 @@ export interface StandaloneJudge {
 	settings: Settings;
 	/** Another judge over the same registry, session, and cache that tries `leadModel` first. */
 	leadJudge(leadModel: string): ChainJudge;
+	/** A judge pinned to exactly one native judgment model, or undefined when `selector` resolves to nothing. */
+	pinnedJudge(selector: string): ChainJudge | undefined;
 	/** Release the auth store; the judge must not be used afterwards. */
 	close(): void;
 }
@@ -41,6 +43,10 @@ export async function openStandaloneJudge(cwd: string, purpose: string): Promise
 			judge: resolveJudge(deps),
 			settings,
 			leadJudge: leadModel => resolveJudge({ ...deps, leadModel }),
+			pinnedJudge: selector => {
+				const model = resolvePinnedNativeJudgeModel(selector, settings, registry);
+				return model ? resolveJudge({ ...deps, onlyModel: model }) : undefined;
+			},
 			close: () => authStorage.close(),
 		};
 	} catch (error) {

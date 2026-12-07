@@ -14,11 +14,13 @@ import { formatBytes, formatDuration, formatNumber } from "@oh-my-pi/pi-utils";
 import { sessionResolveContext } from "../../internal-urls/context";
 import { InternalUrlFilesystem } from "../../internal-urls/url-filesystem";
 import {
+	type ChainJudge,
 	type JudgeDeps,
 	judgeGateOpen,
 	journalJudgmentUsage,
 	nativeJudgeRejection,
 	resolveJudge,
+	resolvePinnedNativeJudgeModel,
 	sharedJudgmentCache,
 } from "../../judgment";
 import findDescription from "../../prompts/tools/find.md" with { type: "text" };
@@ -32,7 +34,7 @@ import {
 	searchPathTier,
 } from "../path-utils";
 import { searchApprovalCacheTargets, searchApprovalDetails } from "../search-approval-targets";
-import { cfgFindVerifyModel } from "../settings";
+import { cfgFindJudgeModel, cfgFindVerifyModel } from "../settings";
 import { toolResult } from "../tool-result";
 import { type CascadeResult, runCascade } from "./cascade";
 import { rankedHeat } from "./passages";
@@ -58,12 +60,21 @@ const RANGES_SHOWN = 3;
  * Gates tool creation and the `find` hints in sibling tool prompts.
  */
 export function isFindEnabled(session: ToolSession): boolean {
-	return judgeGateOpen(
-		cfgFindEnabled.get(session.settings),
-		session.settings,
-		session.modelRegistry,
-		session.getActiveModel?.(),
-	);
+	const mode = cfgFindEnabled.get(session.settings);
+	if (mode !== "auto") return mode === "on";
+	const registry = session.modelRegistry;
+	const sessionModel = session.getActiveModel?.();
+	// A pinned find judge decides the auto gate on its own health: an unknown,
+	// non-native, or policy-blocked selector keeps find off even when the judge
+	// role chain itself is healthy.
+	const pinnedSelector = cfgFindJudgeModel.get(session.settings)?.trim();
+	if (pinnedSelector && registry !== undefined) {
+		const pinned = resolvePinnedNativeJudgeModel(pinnedSelector, session.settings, registry, sessionModel);
+		return (
+			pinned !== undefined && nativeJudgeRejection(session.settings, registry, sessionModel, pinned) === undefined
+		);
+	}
+	return judgeGateOpen("auto", session.settings, registry, sessionModel);
 }
 
 /**
@@ -125,12 +136,22 @@ export class FindTool implements AgentTool<typeof findSchema, FindToolDetails> {
 		const registry = this.session.modelRegistry;
 		if (!registry) throw new ToolError("find has no model registry to resolve a judge from");
 		const sessionModel = this.session.getActiveModel?.();
-		const rejected = nativeJudgeRejection(this.session.settings, registry, sessionModel);
+		const pinnedSelector = cfgFindJudgeModel.get(this.session.settings)?.trim();
+		const pinned = pinnedSelector
+			? resolvePinnedNativeJudgeModel(pinnedSelector, this.session.settings, registry, sessionModel)
+			: undefined;
+		if (pinnedSelector && !pinned) {
+			throw new ToolError(
+				`find.judgeModel "${pinnedSelector}" does not resolve to an available native judgment model for this session. Use grep.`,
+			);
+		}
+		const rejected = nativeJudgeRejection(this.session.settings, registry, sessionModel, pinned);
 		if (rejected) throw new ToolError(`find is disabled for this session: judge ${rejected}. Use grep.`);
 		const judgeDeps: JudgeDeps = {
 			settings: this.session.settings,
 			registry,
 			sessionModel,
+			onlyModel: pinned,
 			sessionId: this.session.getSessionId?.() ?? undefined,
 			purpose: "find",
 			onUsage: journalJudgmentUsage(this.session.sessionManager),
@@ -139,8 +160,30 @@ export class FindTool implements AgentTool<typeof findSchema, FindToolDetails> {
 			costGate: this.session.costGate,
 		};
 		const judge = resolveJudge(judgeDeps);
-		const verifyModel = cfgFindVerifyModel.get(this.session.settings)?.trim();
-		const verifyJudge = verifyModel ? resolveJudge({ ...judgeDeps, leadModel: verifyModel }) : undefined;
+		let verifyJudge: ChainJudge | undefined;
+		if (pinned) {
+			const verifySelector = cfgFindVerifyModel.get(this.session.settings)?.trim();
+			if (verifySelector) {
+				const verifyModel = resolvePinnedNativeJudgeModel(
+					verifySelector,
+					this.session.settings,
+					registry,
+					sessionModel,
+				);
+				if (!verifyModel) {
+					throw new ToolError(
+						`find.verifyModel "${verifySelector}" does not resolve to an available native judgment model for this session. Use grep.`,
+					);
+				}
+				// A pinned verify model stands alone: its failure marks coverage partial.
+				verifyJudge = resolveJudge({ ...judgeDeps, onlyModel: verifyModel });
+			} else {
+				verifyJudge = judge;
+			}
+		} else {
+			const verifyModel = cfgFindVerifyModel.get(this.session.settings)?.trim();
+			verifyJudge = verifyModel ? resolveJudge({ ...judgeDeps, leadModel: verifyModel }) : undefined;
+		}
 		const experiment = this.session.spotlight;
 		const started = performance.now();
 		const timeoutMs = cfgFindTimeoutMs.get(this.session.settings);
@@ -219,7 +262,9 @@ export class FindTool implements AgentTool<typeof findSchema, FindToolDetails> {
 		const where = scopePath === undefined ? "" : ` in ${scopePath}`;
 		const out: string[] = [];
 		const disabled =
-			coverage === "unavailable" ? nativeJudgeRejection(this.session.settings, registry, sessionModel) : undefined;
+			coverage === "unavailable"
+				? nativeJudgeRejection(this.session.settings, registry, sessionModel, pinned)
+				: undefined;
 		if (disabled) {
 			out.push(
 				`find is disabled for this session: judge ${disabled}. Nothing was judged for "${query}"${where}; use grep.`,
