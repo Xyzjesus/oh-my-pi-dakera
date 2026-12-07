@@ -27,6 +27,7 @@ import { type SpotlightClient, SpotlightError } from "../../spotlight/client";
 import type { SpotlightThinking } from "../../spotlight/types";
 import type { Semaphore } from "../../task/parallel";
 import { throwIfAborted } from "../tool-errors";
+import { cfgFindParallel } from "../settings";
 import { fileScore, grepIndex, idf } from "./lexical";
 import { keywords as deriveKeywords } from "./keywords";
 import { type HeatRange, mergeHeat, type Passage, plainContent, selectWindows, sketch, windows } from "./passages";
@@ -45,8 +46,6 @@ import {
 import { lines, readText, ReadTextError, takeChars } from "./text";
 import { type FileEntry, listFiles, type SearchRoot } from "./tree";
 
-/** Requests in flight per dispatched phase, and per session across its concurrent searches. */
-export const PARALLEL = 16;
 /** Files per filename-ranking request. */
 const NAME_BATCH = 64;
 /** Lexically ranked files that receive a filename judgment. */
@@ -124,6 +123,8 @@ export interface CascadeOptions {
 	 * calls cannot multiply the load on the judge (and its rate limit). Waiting for one spends the wave's time.
 	 */
 	slots?: Semaphore;
+	/** Requests in flight per dispatched phase; defaults to the `find.parallel` default. */
+	parallel?: number;
 	includeHidden: boolean;
 	signal?: AbortSignal;
 	/**
@@ -230,6 +231,8 @@ class Cascade {
 	readonly #options: CascadeOptions;
 	/** Caller cancellation and the deadline: every request and scan stops on either. */
 	readonly #signal: AbortSignal | undefined;
+	/** Requests in flight per dispatched phase. */
+	readonly #parallel: number;
 	readonly stats: FindStats = {
 		listed: 0,
 		requests: 0,
@@ -252,6 +255,7 @@ class Cascade {
 
 	constructor(options: CascadeOptions) {
 		this.#options = options;
+		this.#parallel = options.parallel ?? cfgFindParallel.default;
 		const { signal, deadline } = options;
 		this.#signal = signal && deadline ? AbortSignal.any([signal, deadline]) : (signal ?? deadline);
 	}
@@ -306,7 +310,7 @@ class Cascade {
 	}
 
 	/**
-	 * Run every job through `judge`, with at most {@link PARALLEL} requests in flight, handing each
+	 * Run every job through `judge`, with at most {@link CascadeOptions.parallel} requests in flight, handing each
 	 * outcome to `settle` in completion order. Resolves once the queue drains;
 	 * on an abort, rejects once every worker has stopped.
 	 */
@@ -326,7 +330,7 @@ class Cascade {
 				else settle(job, await this.#ask(judge, job.request, signal));
 			}
 		};
-		const settled = await Promise.allSettled(Array.from({ length: Math.min(PARALLEL, jobs.length) }, worker));
+		const settled = await Promise.allSettled(Array.from({ length: Math.min(this.#parallel, jobs.length) }, worker));
 		const stopped = settled.find(result => result.status === "rejected");
 		if (stopped) throw stopped.reason;
 	}
